@@ -123,3 +123,26 @@ class MvpTests(unittest.TestCase):
         self.assertEqual(next_cycle["planned_date"], plus_months(today(), 1).isoformat())
         self.assertIsNone(next_cycle["planned_mileage"])
         self.assertFalse(next_cycle["track_mileage"])
+
+    def test_guest_import_requires_explicit_replacement_and_rolls_back(self):
+        car = {"make": "Гостевой", "model": "Автомобиль", "model_year": 2019, "mileage": 1000, "monthly_mileage": 500}
+        waiting = {"title": "Без следующего срока", "track_date": True, "track_mileage": False,
+                   "last_date": today().isoformat(), "last_mileage": 1000, "awaiting_deadline": True}
+        payload = {"car": car, "works": [waiting]}
+        self.assertEqual(Client(self.base).send("/guest-plan", "POST", payload)[0], 401)
+        code, imported = self.owner.send("/guest-plan", "POST", payload)
+        self.assertEqual(code, 201)
+        self.assertEqual(self.owner.send("/works")[1][0]["status"], "awaiting")
+        self.assertEqual(self.other.send("/works"), (200, []))
+        self.assertEqual(self.owner.send("/guest-plan", "POST", payload)[0], 409)
+
+        payload["replace_car_id"] = imported["id"]
+        payload["works"] = [{**waiting, "last_date": None}]
+        self.assertEqual(self.owner.send("/guest-plan", "POST", payload)[0], 422)
+        self.assertEqual(self.owner.send("/car")[1]["id"], imported["id"])
+        self.assertEqual(self.owner.send("/works")[1][0]["title"], waiting["title"])
+        payload["works"] = []
+        status, replaced = self.owner.send("/guest-plan", "POST", payload)
+        self.assertEqual(status, 201)
+        self.assertNotEqual(replaced["id"], imported["id"])
+        self.assertEqual(self.owner.send("/works"), (200, []))

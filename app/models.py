@@ -46,6 +46,16 @@ class WorkInput(BaseModel):
     last_mileage: Mileage | None = None
 
 
+class GuestWorkInput(WorkInput):
+    awaiting_deadline: bool = False
+
+
+class GuestPlanInput(BaseModel):
+    car: CarInput
+    works: list[GuestWorkInput]
+    replace_car_id: Annotated[int, Field(strict=True, gt=0)] | None = None
+
+
 def today() -> date:
     return datetime.now(MOSCOW).date()
 

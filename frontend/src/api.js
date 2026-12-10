@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 
 let csrfToken = "";
 
@@ -37,22 +37,27 @@ export async function api(path, { method = "GET", body, signal } = {}) {
   return result;
 }
 
+export const PlanRequest = createContext(api);
+export const usePlanRequest = () => useContext(PlanRequest);
+
 export function useResource(path) {
+  const request = usePlanRequest();
   const [state, setState] = useState({ path: null });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    api(path, { signal: controller.signal }).then(
-      data => setState({ path, data }),
+    request(path, { signal: controller.signal }).then(
+      data => { if (!controller.signal.aborted) setState({ path, request, data }); },
       error => {
-        if (!controller.signal.aborted) setState({ path, error });
+        if (!controller.signal.aborted) setState({ path, request, error });
       },
     );
     return () => controller.abort();
-  }, [path, attempt]);
+  }, [path, attempt, request]);
+  const current = state.path === path && state.request === request;
   return {
-    data: state.path === path ? state.data : undefined,
-    error: state.path === path ? state.error : undefined,
+    data: current ? state.data : undefined,
+    error: current ? state.error : undefined,
     reload: () => setAttempt(value => value + 1),
   };
 }

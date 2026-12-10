@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, useResource } from "./api.js";
+import { usePlanRequest, useResource } from "./api.js";
+import { datePlusMonths } from "./guest.js";
 import {
   asNumber, Deadlines, EmptyPlan, ErrorMessage, Field, formatDate, formatKm, formatTimestamp,
   Loading, PageTitle, Status, WorkList,
 } from "./ui.jsx";
 
 function MileageForm({ car, onSaved }) {
+  const request = usePlanRequest();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -16,7 +18,7 @@ function MileageForm({ car, onSaved }) {
     setBusy(true);
     setError(null);
     try {
-      onSaved(await api("/car/mileage", { method: "PATCH", body: { mileage: asNumber(form.get("mileage")) } }));
+      onSaved(await request("/car/mileage", { method: "PATCH", body: { mileage: asNumber(form.get("mileage")) } }));
       setEditing(false);
     } catch (failure) { setError(failure); }
     finally { setBusy(false); }
@@ -107,6 +109,7 @@ function DeleteDialog({ title, busy, onCancel, onDelete }) {
 }
 
 export function WorkDetails() {
+  const request = usePlanRequest();
   const { id } = useParams();
   const path = `/works/${id}`;
   const resource = useResource(path);
@@ -123,10 +126,10 @@ export function WorkDetails() {
     setError(null);
     try {
       if (deleting) {
-        await api(path, { method: "DELETE" });
+        await request(path, { method: "DELETE" });
         navigate("/works", { replace: true });
       } else {
-        await api(`${path}/complete`, { method: "POST" });
+        await request(`${path}/complete`, { method: "POST" });
         setMessage("Выполнение сохранено");
         resource.reload();
       }
@@ -177,19 +180,9 @@ const emptyDraft = {
   interval_months: "", interval_km: "", planned_date: "", planned_mileage: "", last_date: "", last_mileage: "",
 };
 
-function datePlusMonths(isoDate, months) {
-  const value = new Date(`${isoDate}T00:00:00Z`);
-  const day = value.getUTCDate();
-  value.setUTCDate(1);
-  value.setUTCMonth(value.getUTCMonth() + months);
-  const end = new Date(value);
-  end.setUTCMonth(value.getUTCMonth() + 1, 0);
-  value.setUTCDate(Math.min(day, end.getUTCDate()));
-  return value.toISOString().slice(0, 10);
-}
-
 function WorkForm({ work, catalog = [] }) {
   const navigate = useNavigate();
+  const request = usePlanRequest();
   const [draft, setDraft] = useState(() => Object.fromEntries(
     Object.entries(emptyDraft).map(([field, initial]) => [field, work ? (work[field] ?? "") : initial]),
   ));
@@ -230,10 +223,11 @@ function WorkForm({ work, catalog = [] }) {
     setError(null);
     setBusy(true);
     try {
-      const saved = await api(work ? `/works/${work.id}` : "/works", {
+      const saved = await request(work ? `/works/${work.id}` : "/works", {
         method: work ? "PUT" : "POST",
         body: {
           ...draft, title: draft.title.trim(), work_type_id: draft.work_type_id || null,
+          ...(suggestion && { source_url: suggestion.source_url, applicability: suggestion.applicability }),
           interval_months: asNumber(draft.interval_months), interval_km: asNumber(draft.interval_km),
           planned_date: draft.planned_date || null, planned_mileage: asNumber(draft.planned_mileage),
           last_date: draft.last_date || null, last_mileage: asNumber(draft.last_mileage),
