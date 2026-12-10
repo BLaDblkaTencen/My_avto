@@ -1,0 +1,25 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      DATABASE_URL: postgresql://avtoto:avtoto_local@db:5432/avtoto
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: avtoto
+      POSTGRES_USER: avtoto
+      POSTGRES_PASSWORD: avtoto_local
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U avtoto -d avtoto"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+volumes:
+  postgres-data:
