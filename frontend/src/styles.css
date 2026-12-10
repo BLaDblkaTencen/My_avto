@@ -88,6 +88,15 @@ p { line-height: 1.55; }
 }
 .empty { display: grid; justify-items: start; gap: .7rem; }
 .empty p { color: var(--muted); }
+.guest-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .45rem 1rem;
+  margin-bottom: 1.15rem;
+  padding-block: .7rem;
+}
 .button {
   display: inline-flex;
   align-items: center;

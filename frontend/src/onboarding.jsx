@@ -1,18 +1,65 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
-import { api, useResource } from "./api.js";
+import { Link, Navigate } from "react-router-dom";
+import { api, usePlanRequest, useResource } from "./api.js";
+import { forgetImportedPlan, storedGuestPlan } from "./guest.js";
 import { asNumber, ErrorMessage, Field, Loading, PageTitle } from "./ui.jsx";
 
-export function Landing({ account }) {
+export function Landing({ account, guest, onGuest, guestError }) {
   return <section className="landing">
     <h1>Планируйте ТО<br />по дате и пробегу</h1>
     <p>Добавьте автомобиль и работы по обслуживанию. АвтоТО покажет, что нужно сделать в первую очередь.</p>
     {account
       ? <Link className="button primary" to="/app">Открыть мой план</Link>
       : <div className="actions">
-        <Link className="button primary" to="/register">Зарегистрироваться</Link>
-        <Link className="button secondary" to="/login">Войти</Link>
+        <button className="button primary" onClick={onGuest}>{guest ? "Открыть гостевой план" : "Начать без регистрации"}</button>
+        <Link className="button secondary" to="/register">Зарегистрироваться</Link>
       </div>}
+    <ErrorMessage error={guestError} />
+  </section>;
+}
+
+export function Transfer({ accountCar, onImported, onRefreshAccount }) {
+  const [snapshot] = useState(storedGuestPlan);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const next = accountCar ? "/app" : "/setup";
+  if (!snapshot?.car) return <Navigate to={next} replace />;
+
+  async function savePlan() {
+    setError(null);
+    setBusy(true);
+    try {
+      const car = await api("/guest-plan", {
+        method: "POST",
+        body: { car: snapshot.car, works: snapshot.works, replace_car_id: accountCar?.id ?? null },
+      });
+      try { forgetImportedPlan(snapshot); }
+      catch { /* The account now has a copy even if browser storage is unavailable. */ }
+      onImported(car);
+    } catch (failure) {
+      setError(failure);
+      if (failure.status === 409) {
+        try { await onRefreshAccount(); }
+        catch { /* Keep the original conflict visible. */ }
+      }
+    } finally { setBusy(false); }
+  }
+
+  return <section className="narrow">
+    <PageTitle title="Сохранить гостевой план в аккаунте" />
+    <div className="panel form-flow">
+      <p>Гостевой автомобиль — {snapshot.car.make} {snapshot.car.model}. Работ в плане — {snapshot.works.length}.</p>
+      {accountCar && <p>В аккаунте уже есть автомобиль {accountCar.make} {accountCar.model}. Замена удалит его текущий план.</p>}
+      <ErrorMessage error={error} />
+      <div className="actions">
+        <button className="button primary" disabled={busy} onClick={savePlan}>
+          {busy ? "Переносим…" : accountCar ? "Заменить план в аккаунте" : "Перенести план"}
+        </button>
+        {!busy && <Link className="button secondary" to={next}>
+          {accountCar ? "Оставить план в аккаунте" : "Пропустить"}
+        </Link>}
+      </div>
+    </div>
   </section>;
 }
 
@@ -55,6 +102,7 @@ export function AuthPage({ mode, authenticate }) {
 }
 
 export function Setup({ onCreated }) {
+  const request = usePlanRequest();
   const catalog = useResource("/vehicles");
   const [selected, setSelected] = useState("");
   const [error, setError] = useState(null);
@@ -65,19 +113,23 @@ export function Setup({ onCreated }) {
     setBusy(true);
     setError(null);
     const form = new FormData(event.currentTarget);
-    const identity = selected ? { vehicle_config_id: selected } : {
+    const preset = catalog.data?.find(vehicle => vehicle.id === selected);
+    const identity = preset ? {
+      vehicle_config_id: preset.id, make: preset.make, model: preset.model, model_year: preset.model_year,
+      engine: preset.engine, market: preset.market,
+    } : {
       make: form.get("make"), model: form.get("model"), model_year: asNumber(form.get("model_year")),
       engine: form.get("engine")?.trim() || null,
     };
     try {
-      onCreated(await api("/car", {
+      onCreated(await request("/car", {
         method: "POST",
         body: { ...identity, mileage: asNumber(form.get("mileage")), monthly_mileage: asNumber(form.get("monthly_mileage")) },
       }));
     } catch (failure) {
       if (failure.status === 409) {
         try {
-          const existing = await api("/car");
+          const existing = await request("/car");
           if (existing) { onCreated(existing); return; }
         } catch { /* Keep the original setup error visible. */ }
       }

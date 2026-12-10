@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 
 from .auth import CurrentSession, WritingSession
 from .db import DB
-from .models import CarInput, MileageInput, WorkInput, plus_months, today
+from .models import CarInput, GuestPlanInput, MileageInput, WorkInput, plus_months, today
 
 router = APIRouter(prefix="/api")
 CAR_FIELDS = (
@@ -63,8 +63,7 @@ def car_info(session: CurrentSession, db: DB):
     return get_car(db, session.user_id)
 
 
-@router.post("/car", status_code=201)
-def add_car(body: CarInput, session: WritingSession, db: DB):
+def insert_car(body: CarInput, db: DB, user_id: int) -> dict:
     if body.vehicle_config_id:
         config = db.execute(
             "SELECT make, model, model_year, engine FROM vehicle_config WHERE id = %s",
@@ -85,13 +84,18 @@ def add_car(body: CarInput, session: WritingSession, db: DB):
         ON CONFLICT (user_id) DO NOTHING RETURNING id
         """,
         (
-            session.user_id, body.vehicle_config_id, config["make"], config["model"],
+            user_id, body.vehicle_config_id, config["make"], config["model"],
             config["model_year"], config["engine"], body.mileage, body.monthly_mileage,
         ),
     ).fetchone()
     if inserted is None:
         raise HTTPException(409, "Автомобиль уже добавлен")
-    return get_car(db, session.user_id)
+    return require_car(db, user_id)
+
+
+@router.post("/car", status_code=201)
+def add_car(body: CarInput, session: WritingSession, db: DB):
+    return insert_car(body, db, session.user_id)
 
 
 @router.patch("/car/mileage")
@@ -103,17 +107,25 @@ def change_mileage(body: MileageInput, session: WritingSession, db: DB):
     return require_car(db, session.user_id)
 
 
-@router.get("/catalog")
-def suggested_works(session: CurrentSession, db: DB):
-    car = require_car(db, session.user_id)
+def catalog_for(db: DB, config_id: str | None):
     return db.execute(
         """
         SELECT w.id, w.title, i.interval_months, i.interval_km, i.source_url, i.applicability
         FROM model_work_interval i JOIN work_type w ON w.id = i.work_type_id
         WHERE i.vehicle_config_id = %s ORDER BY w.title, w.id
         """,
-        (car["vehicle_config_id"],),
+        (config_id,),
     ).fetchall()
+
+
+@router.get("/catalog")
+def suggested_works(session: CurrentSession, db: DB):
+    return catalog_for(db, require_car(db, session.user_id)["vehicle_config_id"])
+
+
+@router.get("/catalog/{config_id}")
+def public_catalog(config_id: str, db: DB):
+    return catalog_for(db, config_id)
 
 
 @router.get("/works")
@@ -132,12 +144,15 @@ def work_info(work_id: int, session: CurrentSession, db: DB):
     return get_work(db, session.user_id, work_id)
 
 
-def work_values(body: WorkInput) -> tuple:
+def work_values(body: WorkInput, awaiting: bool = False) -> tuple:
     planned_date = body.planned_date if body.track_date else None
     planned_mileage = body.planned_mileage if body.track_mileage else None
     if not (body.track_date or body.track_mileage):
         raise field_error("criteria", "Включите дату или пробег")
-    if planned_date is None and planned_mileage is None:
+    if awaiting:
+        if planned_date is not None or planned_mileage is not None or body.last_date is None:
+            raise field_error("criteria", "Проверьте работу, ожидающую нового срока")
+    elif planned_date is None and planned_mileage is None:
         raise field_error("criteria", "Укажите хотя бы один плановый срок")
     if body.last_date and body.last_date > today():
         raise field_error("last_date", "Дата последнего ТО не может быть позже сегодняшней")
@@ -147,9 +162,7 @@ def work_values(body: WorkInput) -> tuple:
     )
 
 
-@router.post("/works", status_code=201)
-def add_work(body: WorkInput, session: WritingSession, db: DB):
-    car = require_car(db, session.user_id)
+def insert_work(body: WorkInput, db: DB, car: dict, awaiting: bool = False) -> int:
     if body.work_type_id:
         entry = db.execute(
             "SELECT 1 FROM model_work_interval WHERE vehicle_config_id = %s AND work_type_id = %s",
@@ -160,13 +173,35 @@ def add_work(body: WorkInput, session: WritingSession, db: DB):
     row = db.execute(
         """
         INSERT INTO maintenance (car_id, work_type_id, title, track_date, track_mileage,
-            interval_months, interval_km, planned_date, planned_mileage, last_date, last_mileage)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            interval_months, interval_km, planned_date, planned_mileage, last_date, last_mileage,
+            awaiting_deadline)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (car["id"], body.work_type_id, *work_values(body)),
+        (car["id"], body.work_type_id, *work_values(body, awaiting), awaiting),
     ).fetchone()
-    return get_work(db, session.user_id, row["id"])
+    return row["id"]
+
+
+@router.post("/works", status_code=201)
+def add_work(body: WorkInput, session: WritingSession, db: DB):
+    car = require_car(db, session.user_id)
+    return get_work(db, session.user_id, insert_work(body, db, car))
+
+
+@router.post("/guest-plan", status_code=201)
+def import_guest_plan(body: GuestPlanInput, session: WritingSession, db: DB):
+    db.execute("SELECT id FROM users WHERE id = %s FOR UPDATE", (session.user_id,))
+    existing = get_car(db, session.user_id)
+    existing_id = existing["id"] if existing else None
+    if body.replace_car_id != existing_id:
+        raise HTTPException(409, "План в аккаунте изменился. Проверьте его перед переносом")
+    if existing is not None:
+        db.execute("DELETE FROM car WHERE id = %s AND user_id = %s", (existing_id, session.user_id))
+    car = insert_car(body.car, db, session.user_id)
+    for work in body.works:
+        insert_work(work, db, car, awaiting=work.awaiting_deadline)
+    return car
 
 
 @router.put("/works/{work_id}")
